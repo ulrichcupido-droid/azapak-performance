@@ -280,7 +280,7 @@
   }
   function vPeople() {
     return '<div class="card"><h2>👥 People</h2><div class="muted">Add people one by one, import a CSV file (Excel: Save As → CSV), or send them from the Hub. Columns: Name, Employee No, Department, Position, Role, WhatsApp, Email, PIN.</div>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"><button class="btn" data-a="adduser">➕ Add person</button><label class="btn o" style="margin:0">⬆ Import employees (CSV)<input id="pplFile" type="file" accept=".csv,text/csv" hidden></label><a class="btn o" href="samples/employees_template.csv" download>⬇ Template</a></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"><button class="btn" data-a="adduser">➕ Add person</button><button class="btn" data-a="typegrid">✍ Type several people</button><label class="btn o" style="margin:0">⬆ Import employees (CSV)<input id="pplFile" type="file" accept=".csv,text/csv" hidden></label><a class="btn o" href="samples/employees_template.csv" download>⬇ Template</a></div>' +
       '<div class="tw"><table><thead><tr><th>Name</th><th>Emp. no.</th><th>Department</th><th>Position</th><th>Role</th><th>WhatsApp</th><th>PIN</th><th></th></tr></thead><tbody>' +
       st.users.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).map(function (u) { return '<tr><td><b>' + esc(u.name) + '</b></td><td>' + esc(u.empNo) + '</td><td>' + esc(u.dept) + '</td><td>' + esc(u.position) + '</td><td>' + esc((ROLES.filter(function (r) { return r[0] === u.role; })[0] || ['', u.role])[1]) + '</td><td>' + (u.wa ? '+' + normWa(u.wa) : '<span class="muted">—</span>') + '</td><td>' + (u.pinHash ? '🔒 set' : '<span class="over">not set</span>') + '</td><td><button class="btn sm o" data-a="edituser" data-id="' + u.id + '">Edit</button></td></tr>'; }).join('') + '</tbody></table></div></div>';
   }
@@ -392,6 +392,13 @@
         if (i) { log(i, 'WhatsApp opened for ' + b.dataset.k + ' message'); save(); }
       } else if (a === 'adduser' || a === 'edituser') { userForm(id ? user(id) : null); }
       else if (a === 'saveuser') { await saveUser(id); }
+      else if (a === 'typegrid') { typeGrid(); }
+      else if (a === 'gridrow') { var tb = $('#gridBody'); tb.insertAdjacentHTML('beforeend', gridRow()); tb.lastElementChild.querySelector('input').focus(); }
+      else if (a === 'savegrid') {
+        var list = [].map.call(document.querySelectorAll('#gridBody tr'), function (tr) { var o = {}; [].forEach.call(tr.querySelectorAll('[data-f]'), function (x) { o[x.dataset.f] = x.value.trim(); }); return o; }).filter(function (o) { return o.name; });
+        if (!list.length) return toast('Type at least one name');
+        var rg = mergeEmployees(list, 'typed'); save(); $('#modal').hidden = true; render(); toast(rg.added + ' added, ' + rg.updated + ' updated. Set PINs for supervisors under Edit.');
+      }
       else if (a === 'deluser') { if (confirm('Remove this person? Their instructions stay in the history.')) { st.users = st.users.filter(function (x) { return x.id !== id; }); save(); $('#modal').hidden = true; render(); } }
       else if (a === 'saveorg') { st.org.name = $('#s_org').value.trim() || 'Azapak'; st.org.site = $('#s_site').value.trim(); save(); toast('Saved'); }
       else if (a === 'savecloud') { st.settings.cloud = { url: $('#s_url').value.trim(), key: $('#s_key').value.trim() }; save(true); toast('Cloud settings saved. Sign out and sign in with your email to connect.'); render(); }
@@ -407,6 +414,17 @@
       '<div class="row"><div><label>Role</label><select id="u_role">' + ROLES.map(function (r) { return '<option value="' + r[0] + '"' + (u.role === r[0] ? ' selected' : '') + '>' + r[1] + '</option>'; }).join('') + '</select></div><div><label>WhatsApp number</label><input id="u_wa" value="' + esc(u.wa) + '" placeholder="082 123 4567"></div></div>' +
       '<div class="row"><div><label>Email (for cloud sign-in)</label><input id="u_email" value="' + esc(u.email) + '"></div><div><label>' + (u.pinHash ? 'New PIN (leave empty to keep)' : 'PIN (4–8 digits)') + '</label><input id="u_pin" type="password" inputmode="numeric" autocomplete="new-password"></div></div>' +
       '<div style="margin-top:12px;display:flex;gap:8px"><button class="btn" data-a="saveuser" data-id="' + (u.id || '') + '">Save</button><button class="btn o" data-a="close">Close</button>' + (u.id && u.id !== (me() || {}).id ? '<button class="btn red" data-a="deluser" data-id="' + u.id + '">Remove</button>' : '') + '</div>';
+    $('#modal').hidden = false;
+  }
+  function gridRow() {
+    var c = 'style="padding:5px 6px;font-size:13px"';
+    return '<tr><td><input data-f="name" ' + c + ' placeholder="Full name"></td><td><input data-f="empNo" ' + c + '></td><td><input data-f="dept" ' + c + '></td><td><input data-f="position" ' + c + '></td><td><select data-f="role" ' + c + '><option value="employee">Employee</option><option value="supervisor">Supervisor</option><option value="admin">Administrator</option></select></td><td><input data-f="wa" ' + c + ' placeholder="082…"></td></tr>';
+  }
+  function typeGrid() {
+    var rows = ''; for (var k = 0; k < 6; k++) rows += gridRow();
+    $('#modal-body').innerHTML = '<h2 style="color:var(--g);margin-top:0">✍ Type employee details</h2><div class="muted">Type one person per row. Empty rows are skipped. An existing person (same employee number or name) is updated, not duplicated.</div>' +
+      '<div class="tw" style="margin-top:8px"><table><thead><tr><th>Name</th><th>Emp. no.</th><th>Department</th><th>Position</th><th>Role</th><th>WhatsApp</th></tr></thead><tbody id="gridBody">' + rows + '</tbody></table></div>' +
+      '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn o" data-a="gridrow">➕ Another row</button><button class="btn" data-a="savegrid">Save all</button><button class="btn o" data-a="close">Close</button></div>';
     $('#modal').hidden = false;
   }
   async function saveUser(id) {
