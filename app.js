@@ -26,7 +26,7 @@
   function fmt(iso) { if (!iso) return '—'; var d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString('en-ZA', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }); }
   function hrs(a, b) { return (new Date(b) - new Date(a)) / 36e5; }
   function pct(a, b) { return b ? Math.round(100 * a / b) : null; }
-  function toast(m) { var t = $('#toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(function () { t.style.display = 'none'; }, 3500); }
+  function toast(m) { var cm = document.getElementById('cf_msg'); if (cm && !cm.hidden && /ok/.test(cm.className)) { cm.className = 'banner'; cm.textContent = m; } var t = $('#toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(function () { t.style.display = 'none'; }, 3500); }
   function localInput(iso) { var d = iso ? new Date(iso) : new Date(Date.now() + 4 * 36e5); d = new Date(d.getTime() - d.getTimezoneOffset() * 6e4); return d.toISOString().slice(0, 16); }
   function lvl(v) { return Math.max(1, Math.min(5, Math.floor(v + 0.25))); } /* 3.75+ = 4, 2.75+ = 3: a score must clearly pass a level */
   function band(v) { if (v == null) return ''; var r = lvl(v); return '<span class="chip r' + r + '">' + v.toFixed(1) + ' · ' + BANDS[r] + '</span>'; }
@@ -268,7 +268,7 @@
     var setupLocal = !st.users.length ? '<details style="margin-top:12px"><summary class="muted">No internet? Set up on this device only</summary><label>Full name</label><input id="su_name"><label>Employee number</label><input id="su_no"><label>WhatsApp number</label><input id="su_wa" placeholder="e.g. 082 123 4567"><label>PIN (4–8 digits)</label><input id="su_pin" type="password" inputmode="numeric" autocomplete="new-password"><div style="margin-top:10px"><button class="btn o" data-a="setup">Create administrator on this device</button></div></details>' : '';
     if (!cloudReady()) return '<h2>Sign in</h2>' + (local || '') + setupLocal;
     return '<h2>Sign in</h2><label>Email</label><input id="si_email" type="email" autocomplete="username"><label>Password</label><input id="si_pw" type="password" autocomplete="current-password"><div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-a="cloudsignin">Sign in</button><button class="btn o" data-a="cloudforgot">Forgot password</button></div>' +
-      '<details style="margin-top:12px"' + (sub.firstOpen ? ' open' : '') + '><summary><b>First time?</b> Set up with the PIN your administrator gave you</summary><div class="muted">Use the email on your People record. The first person ever to do this becomes the administrator.</div><label>Full name</label><input id="cf_name" autocomplete="name"><label>Email</label><input id="cf_email" type="email" autocomplete="username"><label>PIN from the administrator</label><input id="cf_pin" type="password" inputmode="numeric" autocomplete="one-time-code"><label>Choose a password (8+ characters)</label><input id="cf_pw" type="password" autocomplete="new-password"><div style="margin-top:8px"><button class="btn" data-a="cloudfirst">Set up and sign in</button></div></details>' + local + setupLocal;
+      '<details style="margin-top:12px"' + (sub.firstOpen ? ' open' : '') + '><summary><b>First time?</b> Set up with the PIN your administrator gave you</summary><div class="muted">Use the email on your People record. The first person ever to do this becomes the administrator.</div><label>Full name</label><input id="cf_name" autocomplete="name"><label>Email</label><input id="cf_email" type="email" autocomplete="username"><label>PIN from the administrator <span class="muted" style="font-weight:400">(4–8 digits; the first administrator chooses their own)</span></label><input id="cf_pin" type="text" inputmode="numeric" maxlength="8" autocomplete="off" style="-webkit-text-security:disc"><label>Choose a password (8+ characters)</label><input id="cf_pw" type="password" autocomplete="new-password"><div id="cf_msg" class="banner" style="margin-top:8px" hidden></div><div style="margin-top:8px"><button class="btn" data-a="cloudfirst">Set up and sign in</button></div></details>' + local + setupLocal;
   }
   function insRow(i, cols) {
     var r = i.rating && i.rating.overall != null ? band(i.rating.overall) : '';
@@ -401,7 +401,12 @@
         await authCall('recover?redirect_to=' + encodeURIComponent(location.origin + location.pathname), { email: fe }); toast('If the email is registered, a reset link is on its way.');
       } else if (a === 'cloudfirst') {
         var fn = $('#cf_name').value.trim(), ce = $('#cf_email').value.trim().toLowerCase(), cp = $('#cf_pin').value.trim(), pw = $('#cf_pw').value;
-        if (!fn || !/^\S+@\S+\.\S+$/.test(ce) || !/^\d{4,8}$/.test(cp) || pw.length < 8) return toast('Fill in name, email, a 4–8 digit PIN and a password of 8+ characters');
+        var cfm = $('#cf_msg'); function cfErr(m) { cfm.hidden = false; cfm.className = 'banner'; cfm.textContent = m; toast(m); }
+        if (!fn) return cfErr('Type your full name.');
+        if (!/^\S+@\S+\.\S+$/.test(ce)) return cfErr('Type a valid email address.');
+        if (!/^\d{4,8}$/.test(cp)) return cfErr('The PIN must be 4 to 8 digits (numbers only). Your browser may have filled in your password here — clear it and type a PIN.');
+        if (pw.length < 8) return cfErr('The password must be at least 8 characters.');
+        cfm.hidden = false; cfm.className = 'banner ok'; cfm.textContent = 'Setting up… please wait.'; b.disabled = true;
         setSess({});
         try { keepTokens(await authCall('signup', { email: ce, password: pw }), ce); } catch (er) { if (!/registered|exists/i.test(er.message)) throw er; keepTokens(await authCall('token?grant_type=password', { email: ce, password: pw }), ce); }
         if (!sess.token) { setSess({}); return toast('Check your email to confirm the address, then sign in.'); }
@@ -469,7 +474,8 @@
       else if (a === 'syncmembers') { var nM = 0; for (var q = 0; q < st.users.length; q++) { if (st.users[q].email) { await memberUpsert(st.users[q]); nM++; } } toast(nM + ' people with an email sent to the cloud member list. Set a PIN for anyone who has not signed in yet.'); }
       else if (a === 'backup') { download('azapak-closed-loop-backup-' + nowIso().slice(0, 10) + '.json', JSON.stringify(st, null, 1), 'application/json'); }
       else if (a === 'csv') { exportCsv(b.dataset.k, b.dataset.p); }
-    } catch (err) { toast(err.message || String(err)); }
+    } catch (err) { toast(err.message || String(err)); var fm = $('#cf_msg'); if (a === 'cloudfirst' && fm) { fm.hidden = false; fm.className = 'banner'; fm.textContent = err.message || String(err); } }
+    if (b && b.disabled && b.isConnected) b.disabled = false;
   });
   $('#modal').addEventListener('click', function (e) { if (e.target.id === 'modal') closeModal(); });
 
