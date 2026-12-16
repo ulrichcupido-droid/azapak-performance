@@ -6,6 +6,8 @@
 (function () {
   'use strict';
   var KEY = 'azapak_clt_v1', SKEY = 'azapak_clt_session', ORG = 'azapak';
+  /* Azapak cloud (Supabase project azapak-performance). The publishable key is public by design; data is protected by row-level security (members only). */
+  var CLOUD = { url: 'https://wrwymkbpikuvdaqgechk.supabase.co', key: 'sb_publishable_XEPVuHDaarv1Zf4eA3-LTA_KNMYD1VF' };
   var STATUSES = ['Issued', 'Acknowledged', 'Escalated', 'Reported', 'Closed', 'Cancelled'];
   var DIMS = [
     ['ack', 'Acknowledgement / read-back', '1 none · 2 wrong read-back · 3 correct read-back · 4 correct and within 15 min · 5 correct within 5 min and clarified risks'],
@@ -30,9 +32,9 @@
   function band(v) { if (v == null) return ''; var r = lvl(v); return '<span class="chip r' + r + '">' + v.toFixed(1) + ' · ' + BANDS[r] + '</span>'; }
 
   /* ---------- state ---------- */
-  function blank() { return { v: 1, org: { name: 'Azapak', site: '' }, users: [], ins: [], seq: 0, settings: { cloud: { url: '', key: '' } }, updatedAt: null }; }
+  function blank() { return { v: 1, org: { name: 'Azapak', site: '' }, users: [], ins: [], seq: 0, settings: { cloud: { url: CLOUD.url, key: CLOUD.key } }, updatedAt: null }; }
   var st = load();
-  function load() { try { var s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v) return Object.assign(blank(), s); } catch (e) { } return blank(); }
+  function load() { try { var s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v) { s = Object.assign(blank(), s); s.settings = s.settings || {}; if (!s.settings.cloud || !s.settings.cloud.url) s.settings.cloud = { url: CLOUD.url, key: CLOUD.key }; return s; } } catch (e) { } return blank(); }
   function save(noSync) {
     st.updatedAt = nowIso();
     try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) { toast('Could not save on this device: ' + e.message); }
@@ -143,14 +145,16 @@
     });
     out.seq = Math.max(a.seq || 0, b.seq || 0); out.org = (b.updatedAt || '') > (a.updatedAt || '') ? b.org : a.org; return out;
   }
+  var pendingPins = [];
+  async function applyPins() { var L = pendingPins.splice(0); for (var k = 0; k < L.length; k++) { L[k][0].pinHash = await sha(L[k][0].id + ':' + L[k][1]); touch(L[k][0]); await memberUpsert(L[k][0], L[k][1]); } if (L.length) save(); }
   function mergeEmployees(list, src) {
     var added = 0, updated = 0;
     (list || []).forEach(function (p) {
       if (!p || !p.name) return;
       var name = String(p.name).trim(), no = String(p.empNo || p.empno || '').trim();
       var u = st.users.filter(function (x) { return (no && x.empNo === no) || x.name.toLowerCase() === name.toLowerCase(); })[0];
-      if (u) { ['dept', 'wa', 'email', 'position'].forEach(function (f) { if (p[f]) u[f] = String(p[f]).trim(); }); if (no) u.empNo = no; touch(u); updated++; }
-      else { st.users.push(touch({ id: uid('u'), name: name, empNo: no, dept: String(p.dept || '').trim(), position: String(p.position || '').trim(), role: /admin/i.test(p.role) ? 'admin' : (/super|manager|giver|lead/i.test(p.role) ? 'supervisor' : 'employee'), wa: String(p.wa || '').trim(), email: String(p.email || '').trim(), pinHash: '', src: src || 'import' })); added++; }
+      if (u) { ['dept', 'wa', 'email', 'position'].forEach(function (f) { if (p[f]) u[f] = String(p[f]).trim(); }); if (no) u.empNo = no; touch(u); updated++; if (p.pin && /^\d{4,8}$/.test(String(p.pin).trim())) pendingPins.push([u, String(p.pin).trim()]); }
+      else { st.users.push(touch({ id: uid('u'), name: name, empNo: no, dept: String(p.dept || '').trim(), position: String(p.position || '').trim(), role: /admin/i.test(p.role) ? 'admin' : (/super|manager|giver|lead/i.test(p.role) ? 'supervisor' : 'employee'), wa: String(p.wa || '').trim(), email: String(p.email || '').trim(), pinHash: '', src: src || 'import' })); added++; if (p.pin && /^\d{4,8}$/.test(String(p.pin).trim())) pendingPins.push([st.users[st.users.length - 1], String(p.pin).trim()]); }
     });
     return { added: added, updated: updated };
   }
@@ -161,32 +165,76 @@
     if (d.type === 'ping') postToHub();
   });
 
-  /* ---------- optional Supabase cloud sync ---------- */
-  function cloudOn() { var c = st.settings.cloud || {}; return !!(c.url && c.key && sess.token); }
-  function cloudHeaders() { var c = st.settings.cloud; return { apikey: c.key, Authorization: 'Bearer ' + sess.token, 'Content-Type': 'application/json' }; }
-  async function cloudSignIn(email, pw) {
-    var c = st.settings.cloud; var r = await fetch(c.url.replace(/\/$/, '') + '/auth/v1/token?grant_type=password', { method: 'POST', headers: { apikey: c.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email, password: pw }) });
-    var j = await r.json(); if (!r.ok) throw new Error(j.error_description || j.msg || 'Sign-in failed'); return j;
+  /* ---------- Supabase cloud sync (shared data across desktop, iPhone and Android) ---------- */
+  function cfg() { return st.settings.cloud || {}; }
+  function cloudReady() { var c = cfg(); return !!(c.url && c.key); }
+  function cloudOn() { return cloudReady() && !!sess.token; }
+  function base() { return cfg().url.replace(/\/$/, ''); }
+  async function authCall(path, body, token) {
+    var h = { apikey: cfg().key, 'Content-Type': 'application/json' }; if (token) h.Authorization = 'Bearer ' + token;
+    var r = await fetch(base() + '/auth/v1/' + path, { method: body ? (path === 'user' ? 'PUT' : 'POST') : 'GET', headers: h, body: body ? JSON.stringify(body) : undefined });
+    var j = {}; try { j = await r.json(); } catch (e) { }
+    if (!r.ok) throw new Error(j.error_description || j.msg || j.message || ('Cloud error ' + r.status));
+    return j;
   }
-  async function cloudPull() {
-    if (!cloudOn()) return; var c = st.settings.cloud;
+  function keepTokens(j, email) { if (j && j.access_token) setSess(Object.assign({}, sess, { token: j.access_token, refresh: j.refresh_token, exp: Date.now() + (j.expires_in || 3600) * 1000, email: (email || (j.user && j.user.email) || sess.email || '').toLowerCase() })); }
+  async function refreshTok() { if (!sess.refresh) return false; try { keepTokens(await authCall('token?grant_type=refresh_token', { refresh_token: sess.refresh })); return true; } catch (e) { return false; } }
+  async function api(path, opts) {
+    if (!cloudOn()) throw new Error('Not signed in to the cloud');
+    if (sess.exp && Date.now() > sess.exp - 60000) await refreshTok();
+    opts = opts || {}; var go2 = function () { return fetch(base() + '/rest/v1/' + path, { method: opts.method || 'GET', headers: Object.assign({ apikey: cfg().key, Authorization: 'Bearer ' + sess.token, 'Content-Type': 'application/json' }, opts.headers || {}), body: opts.body ? JSON.stringify(opts.body) : undefined }); };
+    var r = await go2(); if (r.status === 401 && await refreshTok()) r = await go2();
+    var t = await r.text(); var j = null; try { j = t ? JSON.parse(t) : null; } catch (e) { }
+    if (!r.ok) throw new Error((j && (j.message || j.hint)) || ('Cloud error ' + r.status));
+    return j;
+  }
+  async function cloudPull(quiet) {
+    if (!cloudOn()) return false;
     try {
-      var r = await fetch(c.url.replace(/\/$/, '') + '/rest/v1/clt_docs?org=eq.' + ORG + '&select=state,updated_at', { headers: cloudHeaders() });
-      if (r.status === 401) { setSess({}); render(); return; }
-      var j = await r.json(); if (j && j[0] && j[0].state) { var keepCloud = st.settings.cloud; st = mergeState(st, j[0].state); st.settings = Object.assign({}, st.settings, { cloud: keepCloud }); save(true); if ($('#modal').hidden) render(); }
-    } catch (e) { }
+      var j = await api('clt_docs?org=eq.' + ORG + '&select=state,updated_at');
+      if (j && j[0] && j[0].state && j[0].state.v) { var keep = st.settings; st = mergeState(st, j[0].state); st.settings = keep; save(true); if (!quiet && $('#modal').hidden) render(); }
+      return true;
+    } catch (e) { return false; }
   }
+  var pushing = null;
   async function cloudPush() {
-    if (!cloudOn()) return; var c = st.settings.cloud; var copy = JSON.parse(JSON.stringify(st)); copy.settings.cloud = { url: c.url, key: '' };
-    try { await fetch(c.url.replace(/\/$/, '') + '/rest/v1/clt_docs', { method: 'POST', headers: Object.assign(cloudHeaders(), { Prefer: 'resolution=merge-duplicates' }), body: JSON.stringify({ org: ORG, state: copy, updated_at: nowIso() }) }); } catch (e) { toast('Cloud sync failed — saved on this device'); }
+    if (!cloudOn()) return; if (pushing) { pushing.again = true; return; }
+    pushing = { again: false };
+    try {
+      await cloudPull(true);
+      var copy = JSON.parse(JSON.stringify(st)); delete copy.settings;
+      await api('clt_docs?on_conflict=org', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: { org: ORG, state: copy, updated_at: nowIso() } });
+    } catch (e) { toast('Cloud sync failed — saved on this device. ' + e.message); }
+    var again = pushing.again; pushing = null; if (again) cloudPush();
   }
-  setInterval(cloudPull, 15000);
+  async function joinHash(email, pin) { return sha(String(email).toLowerCase() + ':' + pin); }
+  async function memberUpsert(u, pin) {
+    if (!cloudOn() || !isAdmin() || !u.email) return;
+    var body = { email: u.email.toLowerCase(), role: u.role }; if (pin) { body.join_hash = await joinHash(u.email, pin); body.claim_fails = 0; }
+    try { await api('clt_members?on_conflict=email', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: body }); }
+    catch (e) { toast('Cloud member list not updated: ' + e.message); }
+  }
+  async function memberDelete(email) { if (!cloudOn() || !isAdmin() || !email) return; try { await api('clt_members?email=eq.' + encodeURIComponent(email.toLowerCase()), { method: 'DELETE' }); } catch (e) { } }
+  async function cloudEnter(email) {
+    await cloudPull(true);
+    var cu = st.users.filter(function (x) { return (x.email || '').toLowerCase() === email; })[0];
+    if (!cu) { setSess({}); throw new Error('Signed in, but no person in the People list has the email ' + email + '. Ask the administrator to add it.'); }
+    setSess(Object.assign({}, sess, { uid: cu.id })); return cu;
+  }
+  setInterval(function () { cloudPull(); }, 15000);
 
   /* ---------- views ---------- */
   var view = 'home', sub = {}, flt = 'open';
   function go(h) { location.hash = h; }
   window.addEventListener('hashchange', route);
   function route() {
+    if (/access_token=/.test(location.hash)) {
+      var hp = new URLSearchParams(location.hash.slice(1)); keepTokens({ access_token: hp.get('access_token'), refresh_token: hp.get('refresh_token'), expires_in: +hp.get('expires_in') || 3600 });
+      history.replaceState(null, '', location.pathname + location.search);
+      if (hp.get('type') === 'recovery') { var np = prompt('Choose a new password (8+ characters):'); if (np && np.length >= 8) authCall('user', { password: np }, sess.token).then(function () { toast('Password changed. Sign in with the new password.'); setSess({}); render(); }).catch(function (e) { toast(e.message); }); else { setSess({}); } view = 'home'; render(); return; }
+      authCall('user', null, sess.token).then(function (u) { return cloudEnter((u.email || '').toLowerCase()); }).then(function () { render(); }).catch(function (e) { setSess({}); toast(e.message); render(); });
+      return;
+    }
     var h = location.hash.replace(/^#/, '') || 'home';
     if (h.indexOf('i/') === 0) { if (me()) { view = me() && isGiver() ? 'dash' : 'mine'; render(); openIns(h.slice(2)); } else { sub.pendingIns = h.slice(2); view = 'home'; render(); } return; }
     view = h; render();
@@ -206,7 +254,7 @@
     after();
   }
   function after() {
-    var f = $('#pplFile'); if (f) f.onchange = function () { var file = f.files[0]; if (!file) return; file.text().then(function (t) { var r = mergeEmployees(parseCsv(t), 'csv'); save(); toast(r.added + ' employees added, ' + r.updated + ' updated'); render(); }); };
+    var f = $('#pplFile'); if (f) f.onchange = function () { var file = f.files[0]; if (!file) return; file.text().then(function (t) { var r = mergeEmployees(parseCsv(t), 'csv'); save(); applyPins(); (async function () { for (var q = 0; q < st.users.length; q++) if (st.users[q].email) await memberUpsert(st.users[q]); })(); toast(r.added + ' employees added, ' + r.updated + ' updated'); render(); }); };
     var j = $('#jsonFile'); if (j) j.onchange = function () { var file = j.files[0]; if (!file) return; file.text().then(function (t) { try { var s = JSON.parse(t); if (!s.v) throw 0; st = mergeState(st, s); save(); toast('Backup merged'); render(); } catch (e) { toast('That is not a valid backup file'); } }); };
   }
 
@@ -216,12 +264,12 @@
     return hero;
   }
   function signInCard() {
-    if (!st.users.length) return '<h2>First-time setup</h2><p class="muted">Create the first administrator. Other people can then be added or imported from a file.</p><label>Full name</label><input id="su_name"><label>Employee number</label><input id="su_no"><label>WhatsApp number</label><input id="su_wa" placeholder="e.g. 082 123 4567"><label>PIN (4–8 digits)</label><input id="su_pin" type="password" inputmode="numeric" autocomplete="new-password"><div style="margin-top:10px"><button class="btn" data-a="setup">Create administrator</button></div>';
-    var c = st.settings.cloud || {};
-    var cloud = c.url && c.key ? '<details style="margin-top:10px"><summary class="muted">Sign in with a cloud account (email)</summary><label>Email</label><input id="si_email" type="email" autocomplete="username"><label>Password</label><input id="si_pw" type="password" autocomplete="current-password"><div style="margin-top:8px"><button class="btn o" data-a="cloudsignin">Sign in to cloud</button></div></details>' : '';
-    return '<h2>Sign in</h2><label>Your name</label><select id="si_user">' + st.users.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).map(function (u) { return '<option value="' + u.id + '">' + esc(u.name) + (u.empNo ? ' (' + esc(u.empNo) + ')' : '') + '</option>'; }).join('') + '</select><label>PIN</label><input id="si_pin" type="password" inputmode="numeric" autocomplete="current-password"><div style="margin-top:10px"><button class="btn" data-a="signin">Sign in</button></div>' + cloud;
+    var local = st.users.length ? '<details style="margin-top:12px"><summary class="muted">Sign in on this device only (no cloud)</summary><label>Your name</label><select id="si_user">' + st.users.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).map(function (u) { return '<option value="' + u.id + '">' + esc(u.name) + (u.empNo ? ' (' + esc(u.empNo) + ')' : '') + '</option>'; }).join('') + '</select><label>PIN</label><input id="si_pin" type="password" inputmode="numeric" autocomplete="current-password"><div style="margin-top:8px"><button class="btn o" data-a="signin">Sign in on this device</button></div></details>' : '';
+    var setupLocal = !st.users.length ? '<details style="margin-top:12px"><summary class="muted">No internet? Set up on this device only</summary><label>Full name</label><input id="su_name"><label>Employee number</label><input id="su_no"><label>WhatsApp number</label><input id="su_wa" placeholder="e.g. 082 123 4567"><label>PIN (4–8 digits)</label><input id="su_pin" type="password" inputmode="numeric" autocomplete="new-password"><div style="margin-top:10px"><button class="btn o" data-a="setup">Create administrator on this device</button></div></details>' : '';
+    if (!cloudReady()) return '<h2>Sign in</h2>' + (local || '') + setupLocal;
+    return '<h2>Sign in</h2><label>Email</label><input id="si_email" type="email" autocomplete="username"><label>Password</label><input id="si_pw" type="password" autocomplete="current-password"><div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-a="cloudsignin">Sign in</button><button class="btn o" data-a="cloudforgot">Forgot password</button></div>' +
+      '<details style="margin-top:12px"' + (sub.firstOpen ? ' open' : '') + '><summary><b>First time?</b> Set up with the PIN your administrator gave you</summary><div class="muted">Use the email on your People record. The first person ever to do this becomes the administrator.</div><label>Full name</label><input id="cf_name" autocomplete="name"><label>Email</label><input id="cf_email" type="email" autocomplete="username"><label>PIN from the administrator</label><input id="cf_pin" type="password" inputmode="numeric" autocomplete="one-time-code"><label>Choose a password (8+ characters)</label><input id="cf_pw" type="password" autocomplete="new-password"><div style="margin-top:8px"><button class="btn" data-a="cloudfirst">Set up and sign in</button></div></details>' + local + setupLocal;
   }
-
   function insRow(i, cols) {
     var r = i.rating && i.rating.overall != null ? band(i.rating.overall) : '';
     return '<tr><td><a href="#i/' + i.no + '"><b>' + i.no + '</b></a></td><td>' + esc(i.title) + (i.priority !== 'Normal' ? ' <span class="chip r1">' + esc(i.priority) + '</span>' : '') + '</td>' +
@@ -288,7 +336,7 @@
     var c = st.settings.cloud || {};
     return '<div class="card"><h2>⚙️ Settings</h2><label>Organisation name</label><input id="s_org" value="' + esc(st.org.name) + '"><label>Site / plant</label><input id="s_site" value="' + esc(st.org.site) + '"><div style="margin-top:8px"><button class="btn" data-a="saveorg">Save</button></div></div>' +
       '<div class="card"><h3>💾 Backup</h3><div class="muted">Data is stored in this browser on this device. Export a backup regularly, or connect the cloud sync below so all devices share the same data.</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn o" data-a="backup">⬇ Export backup (JSON)</button><label class="btn o" style="margin:0">⬆ Merge a backup<input id="jsonFile" type="file" accept=".json,application/json" hidden></label></div></div>' +
-      '<div class="card"><h3>☁ Cloud sync (optional, Supabase)</h3><div class="muted">For live sharing across desktop, iPhone and Android. Create the table with <code>supabase/schema.sql</code> from the GitHub repository, add users under Authentication, then paste the project URL and the public anon key here. Never paste a service-role key.</div><label>Project URL</label><input id="s_url" value="' + esc(c.url) + '" placeholder="https://xxxx.supabase.co"><label>Anon (public) key</label><input id="s_key" value="' + esc(c.key) + '"><div style="margin-top:8px"><button class="btn o" data-a="savecloud">Save cloud settings</button> <span class="muted">' + (cloudOn() ? '✅ signed in to the cloud' : 'not connected') + '</span></div></div>' +
+      '<div class="card"><h3>☁ Cloud sync (Supabase project azapak-performance)</h3><div class="muted">Connected by default, so every desktop, iPhone and Android device shares the same data. Only people on the member list can see it: give each person an email and a PIN under People; they set up once with “First time?” on the sign-in page. Never paste a service-role key here.</div><div style="margin:8px 0"><button class="btn o sm" data-a="syncmembers"' + (cloudOn() && isAdmin() ? '' : ' disabled') + '>⇅ Send all People emails to the member list</button></div><label>Project URL</label><input id="s_url" value="' + esc(c.url) + '" placeholder="https://xxxx.supabase.co"><label>Anon (public) key</label><input id="s_key" value="' + esc(c.key) + '"><div style="margin-top:8px"><button class="btn o" data-a="savecloud">Save cloud settings</button> <span class="muted">' + (cloudOn() ? '✅ signed in to the cloud' : 'not connected') + '</span></div></div>' +
       '<div class="card"><h3>🔗 Melitta Hub link</h3><div class="muted">' + (hubOk ? '✅ Running inside the Hub: every change is sent to the Performance Management module straight away.' : 'Open this tool from the Hub (Performance Management → 🔁 Closed-loop, or Peer Review → 🔁 Closed-loop) to send results into the Performance Management module live.') + '</div></div>';
   }
   function vHelp() {
@@ -345,11 +393,27 @@
         if (su.pinHash) { if ((await sha(su.id + ':' + p)) !== su.pinHash) return toast('Wrong PIN'); } else if (su.role !== 'employee') return toast('No PIN set for this person. Ask the administrator to set one.');
         setSess({ uid: su.id }); if (sub.pendingIns) { var pi = sub.pendingIns; sub.pendingIns = null; go('#i/' + pi); } else render();
       } else if (a === 'cloudsignin') {
-        var em = $('#si_email').value.trim(); var j = await cloudSignIn(em, $('#si_pw').value);
-        setSess({ token: j.access_token, email: em }); await cloudPull();
-        var cu = st.users.filter(function (x) { return (x.email || '').toLowerCase() === em.toLowerCase(); })[0];
-        if (!cu) { setSess({}); return toast('Signed in, but no person in the People list has this email.'); }
-        setSess({ uid: cu.id, token: j.access_token, email: em }); render();
+        var em = $('#si_email').value.trim().toLowerCase(); if (!em || !$('#si_pw').value) return toast('Enter your email and password');
+        setSess({}); keepTokens(await authCall('token?grant_type=password', { email: em, password: $('#si_pw').value }), em);
+        await cloudEnter(em); toast('Signed in — data shared through the cloud'); if (sub.pendingIns) { var pj = sub.pendingIns; sub.pendingIns = null; go('#i/' + pj); } else render();
+      } else if (a === 'cloudforgot') {
+        var fe = ($('#si_email').value || '').trim().toLowerCase(); if (!fe) return toast('Type your email first');
+        await authCall('recover?redirect_to=' + encodeURIComponent(location.origin + location.pathname), { email: fe }); toast('If the email is registered, a reset link is on its way.');
+      } else if (a === 'cloudfirst') {
+        var fn = $('#cf_name').value.trim(), ce = $('#cf_email').value.trim().toLowerCase(), cp = $('#cf_pin').value.trim(), pw = $('#cf_pw').value;
+        if (!fn || !/^\S+@\S+\.\S+$/.test(ce) || !/^\d{4,8}$/.test(cp) || pw.length < 8) return toast('Fill in name, email, a 4–8 digit PIN and a password of 8+ characters');
+        setSess({});
+        try { keepTokens(await authCall('signup', { email: ce, password: pw }), ce); } catch (er) { if (!/registered|exists/i.test(er.message)) throw er; keepTokens(await authCall('token?grant_type=password', { email: ce, password: pw }), ce); }
+        if (!sess.token) { setSess({}); return toast('Check your email to confirm the address, then sign in.'); }
+        var claimed = false; try { claimed = await api('rpc/clt_claim', { method: 'POST', body: { pin: cp } }); } catch (er2) { setSess({}); throw er2; }
+        var boot = false;
+        if (!claimed) { try { await api('clt_members', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: { email: ce, role: 'admin', claimed_at: nowIso() } }); boot = true; } catch (er3) { } }
+        if (!claimed && !boot) { setSess({}); return toast('That email and PIN do not match the administrator\'s list. Ask the administrator to add you or set a new PIN.'); }
+        await cloudPull(true);
+        var me2 = st.users.filter(function (x) { return (x.email || '').toLowerCase() === ce; })[0];
+        if (!me2 && boot) { var la = st.users.filter(function (x) { return x.role === 'admin' && !x.email; })[0]; if (la) { la.email = ce; touch(la); me2 = la; } else { me2 = touch({ id: uid('u'), name: fn, empNo: '', dept: '', position: '', role: 'admin', wa: '', email: ce, pinHash: '' }); st.users.push(me2); } me2.pinHash = await sha(me2.id + ':' + cp); save(); }
+        if (!me2) { setSess({}); return toast('Your PIN is accepted, but your People record has no email yet. Ask the administrator.'); }
+        setSess(Object.assign({}, sess, { uid: me2.id })); toast(boot ? 'You are the first administrator. Add your people and give each one a PIN.' : 'Welcome — you can now sign in with your email and password on any device.'); view = boot ? 'people' : 'home'; go('#' + view); render();
       } else if (a === 'signout') { setSess({}); view = 'home'; go('#home'); render(); }
       else if (a === 'open') { openIns(id); }
       else if (a === 'close') { closeModal(); }
@@ -397,11 +461,12 @@
       else if (a === 'savegrid') {
         var list = [].map.call(document.querySelectorAll('#gridBody tr'), function (tr) { var o = {}; [].forEach.call(tr.querySelectorAll('[data-f]'), function (x) { o[x.dataset.f] = x.value.trim(); }); return o; }).filter(function (o) { return o.name; });
         if (!list.length) return toast('Type at least one name');
-        var rg = mergeEmployees(list, 'typed'); save(); $('#modal').hidden = true; render(); toast(rg.added + ' added, ' + rg.updated + ' updated. Set PINs for supervisors under Edit.');
+        var rg = mergeEmployees(list, 'typed'); save(); applyPins(); (async function () { for (var q = 0; q < st.users.length; q++) if (st.users[q].email) await memberUpsert(st.users[q]); })(); $('#modal').hidden = true; render(); toast(rg.added + ' added, ' + rg.updated + ' updated. Set PINs for supervisors under Edit.');
       }
-      else if (a === 'deluser') { if (confirm('Remove this person? Their instructions stay in the history.')) { st.users = st.users.filter(function (x) { return x.id !== id; }); save(); $('#modal').hidden = true; render(); } }
+      else if (a === 'deluser') { if (confirm('Remove this person? Their instructions stay in the history.')) { var du = user(id); st.users = st.users.filter(function (x) { return x.id !== id; }); save(); if (du && du.email) memberDelete(du.email); $('#modal').hidden = true; render(); } }
       else if (a === 'saveorg') { st.org.name = $('#s_org').value.trim() || 'Azapak'; st.org.site = $('#s_site').value.trim(); save(); toast('Saved'); }
-      else if (a === 'savecloud') { st.settings.cloud = { url: $('#s_url').value.trim(), key: $('#s_key').value.trim() }; save(true); toast('Cloud settings saved. Sign out and sign in with your email to connect.'); render(); }
+      else if (a === 'savecloud') { st.settings.cloud = { url: $('#s_url').value.trim() || CLOUD.url, key: $('#s_key').value.trim() || CLOUD.key }; save(true); toast('Cloud settings saved. Sign out and sign in with your email to connect.'); render(); }
+      else if (a === 'syncmembers') { var nM = 0; for (var q = 0; q < st.users.length; q++) { if (st.users[q].email) { await memberUpsert(st.users[q]); nM++; } } toast(nM + ' people with an email sent to the cloud member list. Set a PIN for anyone who has not signed in yet.'); }
       else if (a === 'backup') { download('azapak-closed-loop-backup-' + nowIso().slice(0, 10) + '.json', JSON.stringify(st, null, 1), 'application/json'); }
       else if (a === 'csv') { exportCsv(b.dataset.k, b.dataset.p); }
     } catch (err) { toast(err.message || String(err)); }
@@ -418,12 +483,12 @@
   }
   function gridRow() {
     var c = 'style="padding:5px 6px;font-size:13px"';
-    return '<tr><td><input data-f="name" ' + c + ' placeholder="Full name"></td><td><input data-f="empNo" ' + c + '></td><td><input data-f="dept" ' + c + '></td><td><input data-f="position" ' + c + '></td><td><select data-f="role" ' + c + '><option value="employee">Employee</option><option value="supervisor">Supervisor</option><option value="admin">Administrator</option></select></td><td><input data-f="wa" ' + c + ' placeholder="082…"></td></tr>';
+    return '<tr><td><input data-f="name" ' + c + ' placeholder="Full name"></td><td><input data-f="empNo" ' + c + '></td><td><input data-f="dept" ' + c + '></td><td><input data-f="position" ' + c + '></td><td><select data-f="role" ' + c + '><option value="employee">Employee</option><option value="supervisor">Supervisor</option><option value="admin">Administrator</option></select></td><td><input data-f="wa" ' + c + ' placeholder="082…"></td><td><input data-f="email" type="email" ' + c + '></td><td><input data-f="pin" inputmode="numeric" ' + c + ' placeholder="4–8 digits"></td></tr>';
   }
   function typeGrid() {
     var rows = ''; for (var k = 0; k < 6; k++) rows += gridRow();
     $('#modal-body').innerHTML = '<h2 style="color:var(--g);margin-top:0">✍ Type employee details</h2><div class="muted">Type one person per row. Empty rows are skipped. An existing person (same employee number or name) is updated, not duplicated.</div>' +
-      '<div class="tw" style="margin-top:8px"><table><thead><tr><th>Name</th><th>Emp. no.</th><th>Department</th><th>Position</th><th>Role</th><th>WhatsApp</th></tr></thead><tbody id="gridBody">' + rows + '</tbody></table></div>' +
+      '<div class="tw" style="margin-top:8px"><table><thead><tr><th>Name</th><th>Emp. no.</th><th>Department</th><th>Position</th><th>Role</th><th>WhatsApp</th><th>Email (cloud sign-in)</th><th>PIN</th></tr></thead><tbody id="gridBody">' + rows + '</tbody></table></div>' +
       '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn o" data-a="gridrow">➕ Another row</button><button class="btn" data-a="savegrid">Save all</button><button class="btn o" data-a="close">Close</button></div>';
     $('#modal').hidden = false;
   }
@@ -433,7 +498,7 @@
     if (pin && !/^\d{4,8}$/.test(pin)) return toast('PIN must be 4–8 digits');
     Object.assign(u, { name: nm, empNo: $('#u_no').value.trim(), dept: $('#u_dept').value.trim(), position: $('#u_pos').value.trim(), role: $('#u_role').value, wa: $('#u_wa').value.trim(), email: $('#u_email').value.trim() });
     if (pin) u.pinHash = await sha(u.id + ':' + pin);
-    touch(u); if (!id) st.users.push(u); save(); $('#modal').hidden = true; render(); toast('Saved');
+    touch(u); if (!id) st.users.push(u); save(); await memberUpsert(u, pin); $('#modal').hidden = true; render(); toast(cloudOn() && u.email ? (pin ? 'Saved. ' + u.name.split(' ')[0] + ' can now set up on any device with this email and PIN.' : 'Saved. Set a PIN so ' + u.name.split(' ')[0] + ' can set up the cloud sign-in.') : 'Saved');
   }
 
   /* ---------- CSV ---------- */

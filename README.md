@@ -47,7 +47,7 @@ Works in any browser on desktop, iPhone and Android. You can install it like an 
   - each step prepares a message (issued, read-back, completed, escalated, reminder, rating and remedial action);
   - the message opens in the user's own WhatsApp (`wa.me` link), ready to send.
 - **Melitta Hub link:** opened inside the Hub (Performance Management → 🔁 Closed-loop, or Peer Review → 🔁 Closed-loop), every change and every score is sent to the Hub straight away.
-- **Optional cloud sync (Supabase):** shares the same data live across all devices. See `supabase/schema.sql`.
+- **Cloud sync (Supabase project `azapak-performance`, connected by default):** every desktop, iPhone and Android device shares the same data. Only people on the member list who have set up once with their email and the administrator's PIN can see it. See `supabase/schema.sql`.
 - **Offline shell:** the app still opens with no signal.
 
 ## Privacy (POPIA)
