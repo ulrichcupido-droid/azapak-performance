@@ -60,3 +60,5 @@ td{padding:7px;border-bottom:1px solid #f1f5f9;vertical-align:top}
 .ok{background:#f0fdf4;border-color:#bbf7d0;color:#166534}
 .embed .foot{display:none}
 .embed .brand img{height:24px}
+.req{color:var(--red);font-weight:800}
+input.bad,select.bad,textarea.bad{border-color:var(--red);box-shadow:0 0 0 2px #fecaca}

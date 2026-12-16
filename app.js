@@ -307,11 +307,11 @@
   function vNew() {
     var opts = st.users.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).map(function (u) { return '<option value="' + u.id + '">' + esc(u.name) + (u.dept ? ' · ' + esc(u.dept) : '') + '</option>'; }).join('');
     return '<div class="card"><h2>➕ New instruction</h2><div class="muted">Clear instructions get clear read-backs: say what, who, by when and to what standard.</div>' +
-      '<label>Instruction (what)</label><input id="n_title" placeholder="e.g. Change knife on slitter 2 and do a test cut">' +
-      '<label>Detail / context</label><textarea id="n_detail" placeholder="Machine, order number, safety steps (e.g. lockout before work)"></textarea>' +
-      '<div class="row"><div><label>Executor (who)</label><select id="n_exec">' + opts + '</select></div><div><label>Due (by when)</label><input id="n_due" type="datetime-local" value="' + localInput() + '"></div><div><label>Priority</label><select id="n_pri"><option>Normal</option><option>High</option><option>Critical</option></select></div></div>' +
-      '<label>Standard / acceptance (to what standard)</label><input id="n_std" placeholder="e.g. Test cut within ±0.5 mm, LOTO removed, area clean">' +
-      '<div style="margin-top:12px"><button class="btn" data-a="issue">Issue instruction</button></div></div>';
+      '<label for="n_title">Instruction (what) <span class="req">*</span></label><div class="muted" style="margin:-1px 0 4px">Example: Change knife on slitter 2 and do a test cut</div><input id="n_title">' +
+      '<label for="n_detail">Detail / context <span class="muted" style="font-weight:400">(optional)</span></label><div class="muted" style="margin:-1px 0 4px">Example: machine, order number, safety steps such as lockout before work</div><textarea id="n_detail"></textarea>' +
+      '<div class="row"><div><label for="n_exec">Executor (who) <span class="req">*</span></label><select id="n_exec"><option value="">— choose a person —</option>' + opts + '</select></div><div><label for="n_due">Due (by when) <span class="req">*</span></label><input id="n_due" type="datetime-local" value="' + localInput() + '"></div><div><label>Priority</label><select id="n_pri"><option>Normal</option><option>High</option><option>Critical</option></select></div></div>' +
+      '<label for="n_std">Standard / acceptance (to what standard) <span class="req">*</span></label><div class="muted" style="margin:-1px 0 4px">Example: Test cut within ±0.5 mm, LOTO removed, area clean</div><input id="n_std">' +
+      '<div id="n_msg" class="banner" style="margin-top:10px" hidden></div><div class="muted" style="margin-top:6px"><span class="req">*</span> required</div><div style="margin-top:8px"><button class="btn" data-a="issue">Issue instruction</button></div></div>';
   }
   function pc(v) { return v == null ? '—' : v + '%'; }
   function sc1(v) { return v == null ? '—' : v.toFixed(1); }
@@ -426,7 +426,11 @@
       else if (a === 'toggleall') { sub.all = b.checked; render(); }
       else if (a === 'period') { sub.period = b.dataset.p; render(); }
       else if (a === 'issue') {
-        var t = $('#n_title').value.trim(), ex = $('#n_exec').value, due = $('#n_due').value; if (!t || !ex || !due) return toast('Instruction, executor and due time are required');
+        var t = $('#n_title').value.trim(), ex = $('#n_exec').value, due = $('#n_due').value, sd = $('#n_std').value.trim(), miss = [];
+        ['n_title', 'n_exec', 'n_due', 'n_std'].forEach(function (k) { $('#' + k).classList.remove('bad'); });
+        if (!t) miss.push(['n_title', 'the instruction (what)']); if (!ex) miss.push(['n_exec', 'the executor (who)']); if (!due) miss.push(['n_due', 'the due date and time']); if (!sd) miss.push(['n_std', 'the standard (to what standard)']);
+        if (due && new Date(due) < new Date(Date.now() - 6e4)) miss.push(['n_due', 'a due time that is not in the past']);
+        if (miss.length) { miss.forEach(function (m) { $('#' + m[0]).classList.add('bad'); }); var nm = $('#n_msg'); nm.hidden = false; nm.textContent = 'Still needed: ' + miss.map(function (m) { return m[1]; }).join(', ') + '.'; $('#' + miss[0][0]).focus(); return; }
         st.seq = (st.seq || 0) + 1; var ni = { id: uid('i'), no: 'CLI-' + String(st.seq).padStart(4, '0'), title: t, detail: $('#n_detail').value.trim(), standard: $('#n_std').value.trim(), priority: $('#n_pri').value, giverId: u.id, execId: ex, dept: (user(ex) || {}).dept || '', issuedAt: nowIso(), dueAt: new Date(due).toISOString(), status: 'Issued', log: [] };
         log(ni, 'Issued to ' + uname(ex)); st.ins.push(ni); view = 'dash'; flt = 'open'; go('#dash'); refreshModal(ni.id, [[ex, 'issue', 'executor']]);
       } else if (a === 'ack') {
