@@ -49,6 +49,7 @@ td{padding:7px;border-bottom:1px solid #f1f5f9;vertical-align:top}
 .tabs button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:5px 11px;cursor:pointer;font:inherit;font-size:13px}
 .tabs button.on{background:var(--g);color:#fff;border-color:var(--g)}
 .modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:flex-start;justify-content:center;padding:4vh 10px;z-index:50;overflow:auto}
+.modal[hidden]{display:none}
 .modal-card{background:#fff;border-radius:14px;max-width:640px;width:100%;padding:18px}
 #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--g);color:#fff;padding:9px 16px;border-radius:10px;display:none;z-index:60;max-width:90vw}
 .log{font-size:12px;color:var(--mut);border-left:3px solid var(--g3);padding-left:8px;margin-top:6px}
