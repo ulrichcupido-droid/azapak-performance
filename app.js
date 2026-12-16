@@ -188,11 +188,13 @@
     if (!r.ok) throw new Error((j && (j.message || j.hint)) || ('Cloud error ' + r.status));
     return j;
   }
+  var lastRemote = '';
+  function typing() { var a = document.activeElement; if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.closest('#app,#modal')) return true; return ['new', 'settings'].indexOf(view) >= 0 && [].some.call(document.querySelectorAll('#app input[id]:not([type=file]):not([type=checkbox]),#app textarea[id]'), function (x) { return x.value && x.value !== x.defaultValue; }); }
   async function cloudPull(quiet) {
     if (!cloudOn()) return false;
     try {
       var j = await api('clt_docs?org=eq.' + ORG + '&select=state,updated_at');
-      if (j && j[0] && j[0].state && j[0].state.v) { var keep = st.settings; st = mergeState(st, j[0].state); st.settings = keep; save(true); if (!quiet && $('#modal').hidden) render(); }
+      if (j && j[0] && j[0].state && j[0].state.v) { var sig = j[0].updated_at + '|' + JSON.stringify(j[0].state).length; if (sig === lastRemote) return true; lastRemote = sig; var before = JSON.stringify([st.users, st.ins]); var keep = st.settings; st = mergeState(st, j[0].state); st.settings = keep; if (JSON.stringify([st.users, st.ins]) === before) return true; save(true); if (!quiet && $('#modal').hidden && !typing()) render(); }
       return true;
     } catch (e) { return false; }
   }
@@ -224,7 +226,7 @@
   setInterval(function () { cloudPull(); }, 15000);
 
   /* ---------- views ---------- */
-  var view = 'home', sub = {}, flt = 'open';
+  var view = 'home', sub = {}, flt = 'open', lastView = null;
   function go(h) { location.hash = h; }
   window.addEventListener('hashchange', route);
   function route() {
@@ -250,7 +252,14 @@
     var V = { home: vHome, dash: vDash, mine: vMine, new: vNew, scores: vScores, people: vPeople, settings: vSettings, help: vHelp }[view] || vHome;
     if ((view === 'people' || view === 'settings') && !isAdmin()) V = vMine;
     if ((view === 'new' || view === 'scores' || view === 'dash') && !isGiver()) V = vMine;
-    $('#app').innerHTML = V();
+    var keepVals = {}, focusId = null, selS = null, selE = null;
+    if (lastView === view) {
+      [].forEach.call(document.querySelectorAll('#app input[id],#app textarea[id],#app select[id]'), function (x) { if (x.type === 'file') return; keepVals[x.id] = x.type === 'checkbox' ? x.checked : x.value; });
+      var ae = document.activeElement; if (ae && ae.id && keepVals.hasOwnProperty(ae.id)) { focusId = ae.id; try { selS = ae.selectionStart; selE = ae.selectionEnd; } catch (e) { } }
+    }
+    $('#app').innerHTML = V(); lastView = view;
+    Object.keys(keepVals).forEach(function (k) { var x = document.getElementById(k); if (!x || !x.closest('#app')) return; if (x.type === 'checkbox') x.checked = keepVals[k]; else if (x.tagName !== 'SELECT' || [].some.call(x.options, function (o) { return o.value === keepVals[k]; })) x.value = keepVals[k]; });
+    if (focusId) { var fx = document.getElementById(focusId); if (fx) { fx.focus(); try { if (selS != null) fx.setSelectionRange(selS, selE); } catch (e) { } } }
     after();
   }
   function after() {
@@ -432,7 +441,7 @@
         if (due && new Date(due) < new Date(Date.now() - 6e4)) miss.push(['n_due', 'a due time that is not in the past']);
         if (miss.length) { miss.forEach(function (m) { $('#' + m[0]).classList.add('bad'); }); var nm = $('#n_msg'); nm.hidden = false; nm.textContent = 'Still needed: ' + miss.map(function (m) { return m[1]; }).join(', ') + '.'; $('#' + miss[0][0]).focus(); return; }
         st.seq = (st.seq || 0) + 1; var ni = { id: uid('i'), no: 'CLI-' + String(st.seq).padStart(4, '0'), title: t, detail: $('#n_detail').value.trim(), standard: $('#n_std').value.trim(), priority: $('#n_pri').value, giverId: u.id, execId: ex, dept: (user(ex) || {}).dept || '', issuedAt: nowIso(), dueAt: new Date(due).toISOString(), status: 'Issued', log: [] };
-        log(ni, 'Issued to ' + uname(ex)); st.ins.push(ni); view = 'dash'; flt = 'open'; go('#dash'); refreshModal(ni.id, [[ex, 'issue', 'executor']]);
+        log(ni, 'Issued to ' + uname(ex)); st.ins.push(ni); lastView = null; view = 'dash'; flt = 'open'; go('#dash'); refreshModal(ni.id, [[ex, 'issue', 'executor']]);
       } else if (a === 'ack') {
         var rb = $('#m_rb').value.trim(); if (rb.length < 5) return toast('Please read the instruction back in your own words');
         i.readback = rb; i.ackAt = nowIso(); i.status = 'Acknowledged'; log(i, 'Read back / acknowledged'); refreshModal(i.id, [[i.giverId, 'ack', 'giver']]);
